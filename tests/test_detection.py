@@ -73,3 +73,41 @@ def test_spectral_indices_synthetic(tmp_path):
         assert idx.min() >= -1.0001 and idx.max() <= 1.0001
     res = analyze_multispectral(str(src), sensor="S2L2A")
     assert set(res.keys()) == {"awi", "ndbi", "ndvi", "ndwi"}
+
+
+def test_generate_yolo_label_tile_relative_and_crs(tmp_path):
+    """CRS->pixel + tile-relative normalization on a non-origin tile."""
+    import rasterio
+    from rasterio.transform import from_origin
+    from src.genie_brain.detection.utils import generate_yolo_label
+
+    tile = tmp_path / "tile.tif"
+    with rasterio.open(
+        tile, "w", driver="GTiff", height=100, width=100, count=3, dtype="uint8",
+        crs="EPSG:4326", transform=from_origin(66.91, 24.91, 0.0001, 0.0001),
+    ) as dst:
+        dst.write(np.zeros((3, 100, 100), dtype="uint8"))
+
+    x0, x1 = 66.91 + 10 * 0.0001, 66.91 + 30 * 0.0001
+    y0, y1 = 24.91 - 30 * 0.0001, 24.91 - 10 * 0.0001
+    ann = {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [[[x0, y1], [x1, y1], [x1, y0], [x0, y0], [x0, y1]]]},
+        "properties": {"class": "plastic_bags"},
+    }
+    out = generate_yolo_label(str(tile), [ann], str(tmp_path / "labels"), {"plastic_bags": 1})
+    assert out is not None
+    cls, cx, cy, w, h = open(out).read().split()
+    assert cls == "1"
+    assert abs(float(cx) - 0.2) < 1e-6 and abs(float(cy) - 0.2) < 1e-6
+    assert abs(float(w) - 0.2) < 1e-6 and abs(float(h) - 0.2) < 1e-6
+
+
+def test_filter_riverine_subset_schema_adapter_real_aerialwaste_shape(tmp_path):
+    """Real AerialWaste uses top-level `images` + `file_name`, not `data`/`image_path`."""
+    from src.genie_brain.detection.data_ingestion.riverine_ingest import RiverineAerialWasteIngestor
+
+    ing = RiverineAerialWasteIngestor(root_dir=str(tmp_path), output_dir=str(tmp_path / "out"), tile_size=64)
+    meta = {"info": {}, "categories": [], "images": [{"id": 1, "file_name": "nonexistent.png", "categories": []}]}
+    # accepts `images`, no `data`, no crash; 0 because image not on disk
+    assert ing.filter_riverine_subset(meta, min_score=0.3) == []
