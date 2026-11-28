@@ -91,6 +91,8 @@ in-memory mock `UserRegistry` / `GlobalLedger`.
   `certification_token`, `certified_at`.
 - `ledger` — append-only entries (`user_id`, `action`, `tx_id`, `timestamp`),
   one row per committed payout.
+- `observations` — recorded waste observations + `fingerprint` (UNIQUE) for
+  anti-gaming replay/dedupe; `tx_id` back-filled after payout.
 - Certification: `scripts/certification_gatekeeper.py` posts to
   `POST /api/certify`; on `status == "CERTIFIED"` the wallet's user is
   persistently marked `is_certified = true`, which is what payout endpoints
@@ -128,7 +130,16 @@ development/test-only). Commit schema/code, never data.
   separate, not wired here.
 - **Auth is minimal.** Tokens are stored in plaintext; no expiry/rotation; not
   production-grade. Harden before any real deployment.
-- **GIS + anti-gaming are still mocks** (`GISService`, `MaterialIntegrityService`).
+- **GIS is still a mock** (`GISService`); site suitability isn't real.
+- **Anti-gaming is partial, not complete.** `MaterialIntegrityService` now does
+  schema sanity (`[lat,lng]` range/length, finite, volume cap `MAX_ESTIMATED_VOLUME`),
+  placeholder/fake-photo + http(s) checks, and **content-hash replay/dedupe**
+  against `observations`, with **atomic claim-before-payout**. NOT implemented:
+  photo EXIF/forensic checks, image fetching, GPS-trail/velocity/rate-limit,
+  real volume verification, third-party witness. Note `docs/ANTI_GAMING_AND_MATERIAL_INTEGRITY_PROTOCOL.md`
+  is a *material-integrity/restoration* protocol, not a concrete anti-gaming ruleset.
+  With a real payout provider, a payout failure after claiming an observation
+  needs compensating handling (release claim / outbox); payouts are mocked here.
 - The separate `src/payment_gateway/app.py` (ROS 2 bridge) has its own runtime
   and is not part of the tested app.
 
