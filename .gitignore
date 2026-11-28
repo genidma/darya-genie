@@ -11,3 +11,16 @@ venv/
 .vscode/
 .idea/
 .DS_Store
+
+# SQLite / local runtime databases – never commit
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+darya.sqlite3
