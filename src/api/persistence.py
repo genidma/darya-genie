@@ -47,6 +47,19 @@ CREATE TABLE IF NOT EXISTS ledger (
     tx_id     TEXT NOT NULL,
     timestamp TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS observations (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id          TEXT NOT NULL,
+    fingerprint      TEXT UNIQUE NOT NULL,
+    photo_url        TEXT,
+    gps_lat          REAL,
+    gps_lng          REAL,
+    waste_type       TEXT,
+    estimated_volume REAL,
+    tx_id            TEXT,
+    timestamp        TEXT NOT NULL
+);
 """
 
 
@@ -86,6 +99,7 @@ def reset_db(path: Optional[str] = None) -> None:
     with _connect(path) as conn:
         conn.executescript(
             """
+            DROP TABLE IF EXISTS observations;
             DROP TABLE IF EXISTS ledger;
             DROP TABLE IF EXISTS users;
             """
@@ -306,6 +320,75 @@ def list_ledger(user_id: Optional[str] = None, path: Optional[str] = None) -> li
                 "SELECT * FROM ledger WHERE user_id = ? ORDER BY id ASC", (user_id,)
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Anti-gaming: observation replay / dedupe
+# ---------------------------------------------------------------------------
+
+def observation_exists(fingerprint: str, path: Optional[str] = None) -> bool:
+    """True if an observation with this content fingerprint was already recorded."""
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM observations WHERE fingerprint = ?", (fingerprint,)
+        ).fetchone()
+    return row is not None
+
+
+def record_observation(
+    *,
+    user_id: str,
+    fingerprint: str,
+    photo_url: Optional[str] = None,
+    gps_coordinates: Optional[list] = None,
+    waste_type: Optional[str] = None,
+    estimated_volume: Optional[float] = None,
+    tx_id: Optional[str] = None,
+    timestamp: Optional[str] = None,
+    path: Optional[str] = None,
+) -> bool:
+    """Atomically claim an observation fingerprint.
+
+    Returns True if recorded, False if it was already present (replay).
+    Relies on UNIQUE(fingerprint) + single-writer SQLite.
+    """
+    init_db(path)
+    lat = gps_coordinates[0] if gps_coordinates and len(gps_coordinates) >= 2 else None
+    lng = gps_coordinates[1] if gps_coordinates and len(gps_coordinates) >= 2 else None
+    with _connect(path) as conn:
+        try:
+            conn.execute(
+                """
+                INSERT INTO observations
+                    (user_id, fingerprint, photo_url, gps_lat, gps_lng,
+                     waste_type, estimated_volume, tx_id, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    fingerprint,
+                    photo_url,
+                    lat,
+                    lng,
+                    waste_type,
+                    estimated_volume,
+                    tx_id,
+                    timestamp or _utcnow(),
+                ),
+            )
+        except sqlite3.IntegrityError:
+            return False
+    return True
+
+
+def set_observation_tx(fingerprint: str, tx_id: str, path: Optional[str] = None) -> None:
+    init_db(path)
+    with _connect(path) as conn:
+        conn.execute(
+            "UPDATE observations SET tx_id = ? WHERE fingerprint = ?",
+            (tx_id, fingerprint),
+        )
 
 
 # ---------------------------------------------------------------------------
