@@ -161,3 +161,42 @@ Co-authored-by: opencode zen <ling-3.0-flash-free>
 
 > 🤖 **Signed:** opencode (nemotron-3-ultra-free)
 > 📅 **Date/Time:** July 29, 2025 — 2:30 PM Eastern (ET) / 18:30 UTC
+---
+
+## Hardening + honest scoping (anti-gaming, persistence, detection)
+
+- **Anti-gaming / material integrity** (`src.api.MaterialIntegrityService`):
+  schema sanity (`[lat,lng]`, range, **finite** — rejects `nan`/`inf` → infinite
+  payout, non-empty photo/waste, `waste_type`, finite `estimated_volume` +
+  `MAX_ESTIMATED_VOLUME`), placeholder/fake + http(s) photo checks, **content-hash
+  replay/dedupe** vs persistent `observations`, **atomic claim-before-payout**,
+  honest `400 anti-gaming`. Not full photo-forensics/EXIF/GPS-trail/rate-limit/
+  volume-verification/third-party-witness; `docs/ANTI_GAMING_AND_MATERIAL_INTEGRITY_PROTOCOL.md`
+  is material-integrity, not a concrete anti-gaming ruleset; payouts still mocked.
+- **Real persistence** (`src.api.persistence`, SQLite, single-writer/local;
+  `DARYA_DB_PATH`; lazy; no prod seeding; **SQLite artifacts gitignored**;
+  `users`+`ledger`+`observations`; `POST /api/certify`; multi-machine needs
+  Postgres; tokens plaintext/not production auth). PayoutGateway/GIS/anti-gaming
+  still mocked/partial; migrations not versioned.
+- **Detection hardening:** `tile_with_labels` shapely `box` fix; 8 pre-existing
+  low-severity subprocess findings → **bandit clean** (`shutil.which`, no shell +
+  list + `sys.executable`, digit-sanitize → pip URL, no `try/except/pass`,
+  `random` not security); `device="cpu"`; `riverine_waste.yaml` `path`+classes;
+  `generate_yolo_label` **tile-relative pixels + CRS→pixel**; YOLO-label emission
+  for annotation-bearing inputs; AerialWaste URLs corrected (Zenodo `7034381`/
+  `12607190`, `training.json`, real key `images`, `file_name`); honest schema
+  mismatch (**AerialWaste = landfill 22 `Type_of_object`, not 8 riverine
+  classes; no `annotations`; no per-tile clipping; images not auto-downloaded;
+  riverine scoring vs real schema not reliable; `riverine_waste.yaml` classes
+  vs real data**); **no real-data training, no GPU, no measured accuracy**;
+  `.[detection]` not installed; CPU AVX2/SIGILL note; **AerialWaste CC BY-NC-ND-4.0
+  + Google Earth** (non-commercial + no-derivatives); **not sub-meter, not
+  source attribution.**
+- **Dependency/security:** `fastapi==0.165.0`, `starlette==1.10.0`,
+  `requests==2.33.0` patched; `requests` added; `bandit` + `pip-audit` clean in
+  verified venvs; pre-existing committed `__pycache__`/`egg-info` noted.
+
+## Contributors / collaboration
+
+- **@genidma** — originator, maintainer, **co-collaborator**.
+- **AI co-collaborator** — AI-assisted engineering + honest verification.

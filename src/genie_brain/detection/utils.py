@@ -54,37 +54,52 @@ def generate_yolo_label(
     output_dir: str,
     class_id_map: dict[str, int],
 ) -> Optional[str]:
+    """Write a YOLO label file for a tile.
+
+    Converts CRS-space polygons to TILE-RELATIVE PIXELS via the tile's
+    geotransform (`~src.transform`), normalizes by tile width/height, and
+    clips to [0,1]. Previously it normalized against absolute `tile_bounds`,
+    which mislabels tiles away from origin. Returns None if nothing valid.
+
+    Honest note: requires polygon annotations in the tile's CRS; real
+    AerialWaste `training.json` does NOT carry `annotations`, so no labels
+    are emitted from it (schema mapping + source annotations still needed).
+    """
     if not annotations:
         return None
-    with rasterio.open(tile_path) as src:
-        tile_bounds = src.bounds
     label_lines = []
-    for ann in annotations:
-        geom = ann.get("geometry", {})
-        if geom.get("type") != "Polygon":
-            continue
-        coords = geom["coordinates"][0]
-        xs = [c[0] for c in coords]
-        ys = [c[1] for c in coords]
-        minx, maxx = min(xs), max(xs)
-        miny, maxy = min(ys), max(ys)
-        cx = (minx + maxx) / 2.0
-        cy = (miny + maxy) / 2.0
-        w = maxx - minx
-        h = maxy - miny
-        class_name = ann.get("properties", {}).get("class", "unknown")
-        class_id = class_id_map.get(class_name, 0)
-        x_norm = cx / tile_bounds.right
-        y_norm = cy / tile_bounds.top
-        w_norm = w / (tile_bounds.right - tile_bounds.left)
-        h_norm = h / (tile_bounds.top - tile_bounds.bottom)
-        x_norm = max(0.0, min(1.0, x_norm))
-        y_norm = max(0.0, min(1.0, y_norm))
-        w_norm = max(0.0, min(1.0, w_norm))
-        h_norm = max(0.0, min(1.0, h_norm))
-        label_lines.append(f"{class_id} {x_norm:.6f} {y_norm:.6f} {w_norm:.6f} {h_norm:.6f}")
+    with rasterio.open(tile_path) as src:
+        tile_w = src.width
+        tile_h = src.height
+        inv = ~src.transform  # CRS -> pixel
+        for ann in annotations:
+            geom = ann.get("geometry", {})
+            if geom.get("type") != "Polygon":
+                continue
+            coords = geom["coordinates"][0]
+            if len(coords) < 4:
+                continue
+            pxs, pys = [], []
+            for c in coords:
+                px, py = inv * (c[0], c[1])  # tile-relative pixel
+                pxs.append(px)
+                pys.append(py)
+            minx, maxx = min(pxs), max(pxs)
+            miny, maxy = min(pys), max(pys)
+            cx = (minx + maxx) / 2.0
+            cy = (miny + maxy) / 2.0
+            w = maxx - minx
+            h = maxy - miny
+            class_name = ann.get("properties", {}).get("class", "unknown")
+            class_id = class_id_map.get(class_name, 0)
+            x_norm = max(0.0, min(1.0, cx / tile_w))
+            y_norm = max(0.0, min(1.0, cy / tile_h))
+            w_norm = max(0.0, min(1.0, w / tile_w))
+            h_norm = max(0.0, min(1.0, h / tile_h))
+            label_lines.append(f"{class_id} {x_norm:.6f} {y_norm:.6f} {w_norm:.6f} {h_norm:.6f}")
     if not label_lines:
         return None
+    os.makedirs(output_dir, exist_ok=True)
     label_path = os.path.join(output_dir, Path(tile_path).stem + ".txt")
     with open(label_path, "w") as f:
         f.write("\n".join(label_lines))

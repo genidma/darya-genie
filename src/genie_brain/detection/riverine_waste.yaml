@@ -1,7 +1,13 @@
-path: /data/riverine_waste
-train: /data/riverine_waste/images/train
-val: /data/riverine_waste/images/val
-test: /data/riverine_waste/images/test
+# NOTE: populate `path` with your prepared dataset root (no /data placeholder).
+# riverine_ingest emits images/ + labels/ under it. NOTE honestly: real
+# AerialWaste `training.json` has no `annotations`, so labels are NOT emitted
+# from it; classes below are Darya Genie riverine-waste classes, whereas real
+# AerialWaste has 22 `Type_of_object` landfill categories. Map + verify before
+# real training. CC BY-NC-ND-4.0 + Google Earth terms apply to AerialWaste.
+path: data/riverine_waste
+train: images/train
+val: images/val
+test: images/test
 
 nc: 8
 names:

@@ -8,7 +8,7 @@ def train_riverine_waste(
     imgsz: int = 640,
     batch: int = 16,
     patience: int = 50,
-    device: str = "0",
+    device: str = "cpu",  # no GPU on CPU-only machines; pass "0" for CUDA
     project: str = "runs/detect",
     name: str = "riverine_waste",
     pretrained: bool = True,

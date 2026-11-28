@@ -19,6 +19,8 @@ from rasterio.transform import from_bounds
 import geopandas as gpd
 from shapely.geometry import box
 
+from src.genie_brain.detection.utils import generate_yolo_label
+
 
 # Real AerialWaste dataset (Torres & Fraternali 2023), CC BY-NC-ND 4.0 +
 # Google Earth terms. NOTE: Zenodo record 12162383 is the PAPER (one PDF);
@@ -44,6 +46,8 @@ RIVERINE_WASTE_CLASSES = [
     "metal_scrap",
     "organic_waste",
 ]
+
+RIVERINE_CLASS_ID_MAP = {name: i for i, name in enumerate(RIVERINE_WASTE_CLASSES)}
 
 AGEA_ORDER = "agea_ortophotos"
 WV3_ORDER = "worldview3"
@@ -134,10 +138,22 @@ class RiverineAerialWasteIngestor:
         source_preference: str = AGEA_ORDER,
     ) -> list[dict]:
         candidates = []
-        for entry in metadata.get("data", []):
-            img_path = entry.get("image_path", "")
-            if not img_path or not os.path.exists(img_path):
+        # Schema adapt: repo expects `data`; real AerialWaste uses `images`.
+        entries = metadata.get("data")
+        if entries is None:
+            entries = metadata.get("images", [])
+        for entry in entries:
+            entry = dict(entry)
+            # `image_path` (repo) vs `file_name` (real AerialWaste); images must
+            # exist on disk (checked raw + under root_dir); NOT auto-downloaded.
+            img_path = entry.get("image_path") or entry.get("file_name") or ""
+            if not img_path:
                 continue
+            resolved = img_path if os.path.exists(img_path) else os.path.join(str(self.root_dir), img_path)
+            if not os.path.exists(resolved):
+                continue
+            img_path = resolved
+            entry["image_path"] = img_path
             score = self.compute_riverine_score(img_path, entry)
             if score >= min_score:
                 candidates.append({**entry, "riverine_score": score})
@@ -172,6 +188,13 @@ class RiverineAerialWasteIngestor:
                     profile.update({"height": self.tile_size, "width": self.tile_size, "transform": src.window_transform(window)})
                     with rasterio.open(tile_path, "w", **profile) as dst:
                         dst.write(src.read(window=window))
+                    # Emit YOLO label IF annotations are present. Honest: real
+                    # AerialWaste training.json has no `annotations`, so no
+                    # labels are emitted from it; also needs per-tile clipping
+                    # of annotations to the window (noted).
+                    ann_list = annotations.get("features", []) if isinstance(annotations, dict) else (annotations or [])
+                    labels_dir = self.output_dir / "labels" / split
+                    generate_yolo_label(str(tile_path), ann_list, str(labels_dir), RIVERINE_CLASS_ID_MAP)
                     tiles.append({"tile_path": str(tile_path), "annotations": annotations, "split": split})
         return tiles
 
