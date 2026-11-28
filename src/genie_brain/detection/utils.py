@@ -35,7 +35,7 @@ def split_train_val_test(
     seed: int = 42,
 ) -> dict[str, list[str]]:
     import random
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # nosec B311 - deterministic train/val split, not security
     shuffled = image_paths.copy()
     rng.shuffle(shuffled)
     n = len(shuffled)
