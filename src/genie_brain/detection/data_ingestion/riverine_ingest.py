@@ -20,10 +20,19 @@ import geopandas as gpd
 from shapely.geometry import box
 
 
+# Real AerialWaste dataset (Torres & Fraternali 2023), CC BY-NC-ND 4.0 +
+# Google Earth terms. NOTE: Zenodo record 12162383 is the PAPER (one PDF);
+# the dataset lives at record 7034381 (versioned files on record 12607190).
+# Real schema is top-level `images` (NOT `data`) with keys like `file_name`,
+# `categories`, `is_candidate_location`; images are NOT auto-downloaded, and
+# `filter_riverine_subset` expects fields (`image_path`, `annotations`,
+# `metadata.type_of_visible_objects`, `metadata.area_type`, `source`) that the
+# real dataset does not provide. A schema-mapping step is required before
+# (c) real-data training. See README/notes. Non-commercial + no-derivatives!
 AERIALWASTE_META_URL = (
-    "https://zenodo.org/records/12162383/files/aerialwaste_metadata.json"
+    "https://zenodo.org/api/records/12607190/files/training.json/content"
 )
-AERIALWASTE_ZENODO_URL = "https://zenodo.org/records/12162383"
+AERIALWASTE_ZENODO_URL = "https://zenodo.org/records/7034381"
 
 RIVERINE_WASTE_CLASSES = [
     "plastic_bottles",
