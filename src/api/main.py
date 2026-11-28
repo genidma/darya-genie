@@ -1,8 +1,10 @@
 from fastapi import FastAPI, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
+
+from . import persistence
 
 app = FastAPI(
     title="Darya Genie API",
@@ -45,20 +47,30 @@ class User(BaseModel):
     name: str
     is_certified: bool
 
+class CertificationPayload(BaseModel):
+    """Payload sent by scripts/certification_gatekeeper.py on quiz completion."""
+    wallet_id: str = Field(..., description="Mobile wallet / user identifier")
+    certification_token: Optional[str] = None
+    timestamp: Optional[str] = None
+    status: str = Field(..., description="'CERTIFIED' or 'FAILED'")
+
 # ---------------------------------------------------------------------------
-# Mock services (to be replaced with real implementations)
+# Persistence-backed services (SQLite via src.api.persistence)
 # ---------------------------------------------------------------------------
 
 class UserRegistry:
-    """Mock user registry – in production this would query a database."""
-    _users = {
-        "token-abc-123": User(id="u1", name="Alice", is_certified=True),
-        "token-def-456": User(id="u2", name="Bob", is_certified=False),
-    }
+    """User registry backed by persistent storage (src.api.persistence)."""
 
     @classmethod
     async def get_user(cls, token: str) -> Optional[User]:
-        return cls._users.get(token)
+        row = persistence.get_user_for_auth(token)
+        if row is None:
+            return None
+        return User(
+            id=row["id"],
+            name=row.get("name") or "",
+            is_certified=bool(row.get("is_certified", False)),
+        )
 
 class GISService:
     """Mock GIS suitability check – in production this would query a spatial layer."""
@@ -87,21 +99,19 @@ class PayoutGateway:
             status="success",
             tx_id=str(uuid.uuid4()),
             amount=amount,
-            timestamp=datetime.utcnow()
+            timestamp=datetime.now(timezone.utc)
         )
 
 class GlobalLedger:
-    """Mock ledger – in production this would write to a blockchain or database."""
-    _entries = []
+    """Append-only ledger backed by persistent storage (src.api.persistence)."""
 
     @classmethod
     async def commit(cls, user_id: str, action: str, tx_id: str) -> None:
-        cls._entries.append({
-            "user_id": user_id,
-            "action": action,
-            "tx_id": tx_id,
-            "timestamp": datetime.utcnow()
-        })
+        persistence.append_ledger(user_id, action, tx_id)
+
+    @classmethod
+    def entries(cls, user_id: Optional[str] = None) -> list:
+        return persistence.list_ledger(user_id)
 
 # ---------------------------------------------------------------------------
 # Middleware / Dependency
@@ -122,6 +132,33 @@ async def get_current_user(token: str = Header(...)) -> User:
 @app.get("/health")
 async def health_check():
     return {"status": "ok", "service": "darya-genie-api"}
+
+@app.post("/api/certify")
+async def certify(data: CertificationPayload):
+    """
+    Record certification outcome.
+
+    Called by scripts/certification_gatekeeper.py upon quiz completion.
+    On status == "CERTIFIED", persistently marks the wallet's user certified.
+    """
+    if data.status.upper() != "CERTIFIED":
+        return {
+            "status": "ok",
+            "certified": False,
+            "wallet_id": data.wallet_id,
+            "reason": data.status,
+        }
+    user = persistence.certify_wallet(
+        wallet_id=data.wallet_id,
+        certification_token=data.certification_token,
+        certified_at=data.timestamp,
+    )
+    return {
+        "status": "ok",
+        "certified": bool(user.get("is_certified", False)),
+        "wallet_id": data.wallet_id,
+        "user_id": user.get("id"),
+    }
 
 @app.post("/api/v1/submit_restoration", response_model=PayoutResult)
 async def submit_planting(data: RestorationSchema, user: User = Depends(get_current_user)):
