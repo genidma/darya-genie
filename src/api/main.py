@@ -29,6 +29,7 @@ class RestorationSchema(BaseModel):
     quantity: int = Field(..., gt=0, le=1000)
     photo_url: Optional[str] = None
     stewardship_grant: float = Field(..., gt=0, allow_inf_nan=False, description="Incentive amount in local currency")
+    idempotency_key: Optional[str] = Field(None, max_length=200, description="Optional caller key to prevent double-payout replay")
 
     @field_validator("coordinates")
     @classmethod
@@ -71,6 +72,7 @@ class PayoutResult(BaseModel):
     tx_id: str
     amount: float
     timestamp: datetime
+    duplicate: bool = False  # True if this returned an existing idempotent payout
 
 class User(BaseModel):
     id: str
@@ -178,15 +180,56 @@ class MaterialIntegrityService:
         return not cls.integrity_reasons(data, user_id)
 
 class PayoutGateway:
-    """Mock payout gateway – in production this would call a real payment provider."""
+    """Mock payout gateway – in production this would call a real payment provider.
+
+    Honest: provider is NOT real; no signature/amount verification, no real
+    settlement. What IS real here is payout IDEMPOTENCY on our persistent
+    store: if `idempotency_key` is given and a payout already exists for it,
+    the existing payout is returned and no second payout/ledger is created.
+    Real payout verification (provider signature, amount, reconciliation,
+    webhook auth) is a separate, unimplemented step; my payout-claim is not
+    a substitute for it, and claim-before-payout needs compensating handling
+    if a real provider call can fail after we record.
+    """
     @classmethod
-    async def process_payout(cls, user_id: str, amount: float) -> PayoutResult:
-        return PayoutResult(
+    async def process_payout(
+        cls, user_id: str, amount: float, idempotency_key: Optional[str] = None
+    ) -> PayoutResult:
+        if idempotency_key:
+            existing = persistence.get_payout(idempotency_key)
+            if existing is not None:
+                return PayoutResult(
+                    status=existing.get("status", "success"),
+                    tx_id=existing["tx_id"],
+                    amount=existing["amount"],
+                    timestamp=datetime.fromisoformat(existing["timestamp"]),
+                    duplicate=True,
+                )
+        payout = PayoutResult(
             status="success",
             tx_id=str(uuid.uuid4()),
             amount=amount,
-            timestamp=datetime.now(timezone.utc)
+            timestamp=datetime.now(timezone.utc),
         )
+        if idempotency_key:
+            # atomic claim; if a concurrent call already recorded it, return theirs
+            if not persistence.record_payout(
+                user_id=user_id,
+                idempotency_key=idempotency_key,
+                amount=amount,
+                tx_id=payout.tx_id,
+                status=payout.status,
+                timestamp=payout.timestamp.isoformat(),
+            ):
+                existing = persistence.get_payout(idempotency_key)
+                if existing is not None:
+                    return PayoutResult(
+                        status=existing.get("status", "success"),
+                        tx_id=existing["tx_id"],
+                        amount=existing["amount"],
+                        timestamp=datetime.fromisoformat(existing["timestamp"]),
+                    )
+        return payout
 
 class GlobalLedger:
     """Append-only ledger backed by persistent storage (src.api.persistence)."""
@@ -259,8 +302,11 @@ async def submit_planting(data: RestorationSchema, user: User = Depends(get_curr
     if not await GISService.is_site_ready(data.coordinates):
         raise HTTPException(status_code=400, detail="Invalid Planting Site")
 
-    payment = await PayoutGateway.process_payout(user.id, amount=data.stewardship_grant)
-    await GlobalLedger.commit(user.id, "restoration", payment.tx_id)
+    payment = await PayoutGateway.process_payout(
+        user.id, amount=data.stewardship_grant, idempotency_key=data.idempotency_key
+    )
+    if not payment.duplicate:
+        await GlobalLedger.commit(user.id, "restoration", payment.tx_id)
 
     return payment
 
@@ -289,9 +335,10 @@ async def _process_observation(data: WasteCollectionSchema, user: User) -> Payou
     ):
         raise HTTPException(status_code=400, detail="anti-gaming detected: duplicate observation (replay)")
 
-    payment = await PayoutGateway.process_payout(user.id, amount=incentive)
+    payment = await PayoutGateway.process_payout(user.id, amount=incentive, idempotency_key=fingerprint)
     persistence.set_observation_tx(fingerprint, payment.tx_id)
-    await GlobalLedger.commit(user.id, "material_observation", payment.tx_id)
+    if not payment.duplicate:
+        await GlobalLedger.commit(user.id, "material_observation", payment.tx_id)
 
     return payment
 
