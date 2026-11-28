@@ -3,6 +3,7 @@ from typing import Optional
 import rasterio
 from rasterio.windows import Window
 import numpy as np
+from shapely.geometry import Polygon, box
 
 
 def tile_image(
@@ -76,20 +77,14 @@ def tile_with_labels(
             if geom.get("type") == "Polygon":
                 coords = geom["coordinates"][0]
                 poly_points = [(c[0], c[1]) for c in coords]
-                from shapely.geometry import Polygon
                 poly = Polygon(poly_points)
-                if poly.intersects(
-                    type(
-                        "Bounds",
-                        (),
-                        {
-                            "left": tile_bounds.left,
-                            "bottom": tile_bounds.bottom,
-                            "right": tile_bounds.right,
-                            "top": tile_bounds.top,
-                        },
-                    )()
-                ):
+                tile_geom = box(
+                    tile_bounds.left,
+                    tile_bounds.bottom,
+                    tile_bounds.right,
+                    tile_bounds.top,
+                )
+                if poly.intersects(tile_geom):
                     matched.append(feature)
         if matched:
             tile_info["tiles_with_labels"] += 1
