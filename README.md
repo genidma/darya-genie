@@ -27,7 +27,10 @@ This repository is organized as follows:
 ├── src/
 │   ├── genie_brain/       # ROS 2 package for navigation and vision
 │   ├── payment_gateway/   # FastAPI server for mobile wallet webhooks
-│   └── api/               # Authentication and certification middleware
+│   └── api/               # Authentication, certification, persistence middleware
+│       ├── main.py        # FastAPI app + endpoints (incl. POST /api/certify)
+│       ├── auth.py        # Certification middleware (shared persistent store)
+│       └── persistence.py # SQLite-backed user registry + append-only ledger
 ├── docs/                  
 │   ├── safety/            # Darya Safety-First Certification Course (45-min curriculum)
 │   ├── restoration/
@@ -75,6 +78,79 @@ This single, low-friction activation wave yields approximately **$322,300 CAD**.
 #### ⚡ The Operational Reality Shift
 1. **Instant Self-Sovereignty:** This single loop completely clears our expanded **Year 01 Pilot Budget ($320,000 CAD)**, securing premium living wages, drone safety certifications, mobile logistics, and hardware fabrication with an immediate cash reserve to seed Year 02.
 2. **Infinite Compound Runway:** If this same 20% cohort triggers a 20 PKR transaction just once per quarter, the platform generates over **$1.2 Million CAD annually**—fully funding a multi-robot fleet, localized aerial monitoring, and a permanent local leadership pipeline without a single cent of institutional debt or state intervention.
+
+
+## 💾 Persistence (SQLite)
+
+The app stores state in a real, file-backed **SQLite** database using only the
+Python standard library (`src/api/persistence.py`). This replaces the previous
+in-memory mock `UserRegistry` / `GlobalLedger`.
+
+**What persists:**
+- `users` — `id`, `name`, `token`, `wallet_id`, `is_certified`,
+  `certification_token`, `certified_at`.
+- `ledger` — append-only entries (`user_id`, `action`, `tx_id`, `timestamp`),
+  one row per committed payout.
+- `observations` — recorded waste observations + `fingerprint` (UNIQUE) for
+  anti-gaming replay/dedupe; `tx_id` back-filled after payout.
+- Certification: `scripts/certification_gatekeeper.py` posts to
+  `POST /api/certify`; on `status == "CERTIFIED"` the wallet's user is
+  persistently marked `is_certified = true`, which is what payout endpoints
+  check. Certified wallet users can authenticate with their `wallet_id`.
+  (See `docs/safety/`.)
+
+**Location:** env `DARYA_DB_PATH`, default `darya.sqlite3`. Tables are created
+automatically; no manual setup. Database initialization is **lazy** (on first
+use, not at import time).
+
+### Is the SQLite file committed? **No.**
+
+The database file is **runtime state, not source**, and is **gitignored**:
+`.gitignore` covers `*.sqlite3`, `*.db`, `*.sqlite`, plus WAL/SHM sidecars
+(`*-wal`, `*-shm`, `*-journal`). A fresh clone starts with an **empty**
+database; **no demo users are seeded in production** (`seed_demo_users()` is
+development/test-only). Commit schema/code, never data.
+
+### Single machine vs. **multiple machines**
+
+- **One machine / one app process:** SQLite is fine. It's a local file with
+  **one writer at a time** (WAL helps readers); it has no networking.
+- **Multiple machines (or multiple app instances):** a single shared SQLite
+  file does **not** work. Each machine would have its **own private** database —
+  certifications and ledger would diverge — and sharing one file over a network
+  filesystem is unsafe. **Use a shared server database (Postgres).** This branch
+  is SQLite-only; a Postgres backend is intentionally **not** implemented yet.
+  (Multi-machine also needs real shared auth and a real payout provider.)
+
+### Known limitations (honest scope)
+
+- **Payouts are still mocked.** `PayoutGateway` returns a fake `tx_id`; the
+  ledger records that mock transaction. Real mobile-wallet settlement
+  (e.g. EasyPaisa webhook verification in `src/payment_gateway/app.py`) is
+  separate, not wired here.
+- **Auth is minimal.** Tokens are stored in plaintext; no expiry/rotation; not
+  production-grade. Harden before any real deployment.
+- **GIS is still a mock** (`GISService`); site suitability isn't real.
+- **Anti-gaming is partial, not complete.** `MaterialIntegrityService` now does
+  schema sanity (`[lat,lng]` range/length, finite, volume cap `MAX_ESTIMATED_VOLUME`),
+  placeholder/fake-photo + http(s) checks, and **content-hash replay/dedupe**
+  against `observations`, with **atomic claim-before-payout**. NOT implemented:
+  photo EXIF/forensic checks, image fetching, GPS-trail/velocity/rate-limit,
+  real volume verification, third-party witness. Note `docs/ANTI_GAMING_AND_MATERIAL_INTEGRITY_PROTOCOL.md`
+  is a *material-integrity/restoration* protocol, not a concrete anti-gaming ruleset.
+  With a real payout provider, a payout failure after claiming an observation
+  needs compensating handling (release claim / outbox); payouts are mocked here.
+- The separate `src/payment_gateway/app.py` (ROS 2 bridge) has its own runtime
+  and is not part of the tested app.
+
+### Security audit (repo workflow)
+
+```bash
+~/.local/bin/pip-audit -r src/api/requirements.txt
+~/.local/bin/bandit -r src/api/
+```
+
+---
 
 ## Safety & Certification Pipeline
 
