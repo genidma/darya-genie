@@ -93,6 +93,8 @@ in-memory mock `UserRegistry` / `GlobalLedger`.
   one row per committed payout.
 - `observations` — recorded waste observations + `fingerprint` (UNIQUE) for
   anti-gaming replay/dedupe; `tx_id` back-filled after payout.
+- `payouts` — recorded payouts + `idempotency_key` (UNIQUE); **atomic
+  idempotency**, no double-payout, no duplicate `ledger` entry.
 - Certification: `scripts/certification_gatekeeper.py` posts to
   `POST /api/certify`; on `status == "CERTIFIED"` the wallet's user is
   persistently marked `is_certified = true`, which is what payout endpoints
@@ -125,9 +127,16 @@ development/test-only). Commit schema/code, never data.
 ### Known limitations (honest scope)
 
 - **Payouts are still mocked.** `PayoutGateway` returns a fake `tx_id`; the
-  ledger records that mock transaction. Real mobile-wallet settlement
-  (e.g. EasyPaisa webhook verification in `src/payment_gateway/app.py`) is
-  separate, not wired here.
+  ledger records that mock transaction. **What's real:** persisted payout
+  IDEMPOTENCY — `idempotency_key` (waste fingerprint / caller key) atomically
+  prevents double-payout + duplicate ledger; restoration accepts
+  `idempotency_key`. **Not implemented:** real provider settlement / signature
+  / amount verification / reconciliation. `src/payment_gateway/app.py` (ROS 2;
+  `rclpy`; `@app.on_event`; not tested) has `verify_transaction` DEFAULT-DENY
+  (no real EasyPaisa verification; no `if True`; no payout on unverified
+  webhook); binds `127.0.0.1` by default. **Claim-before-payout** needs
+  compensating handling (release claim / outbox) once a real provider call can
+  fail after we record.
 - **Auth is minimal.** Tokens are stored in plaintext; no expiry/rotation; not
   production-grade. Harden before any real deployment.
 - **GIS is still a mock** (`GISService`); site suitability isn't real.

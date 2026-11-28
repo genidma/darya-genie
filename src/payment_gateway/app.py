@@ -1,3 +1,4 @@
+import os
 from fastapi import FastAPI, Request
 import rclpy
 from rclpy.node import Node
@@ -37,18 +38,31 @@ async def shutdown_event():
         ros_node.destroy_node()
     rclpy.shutdown()
 
+def verify_transaction(transaction_data: dict) -> bool:
+    """Verify an incoming webhook transaction.
+
+    HONEST: unimplemented. Returns False (default-deny) until real provider
+    verification (e.g. EasyPaisa signature/secret, amount reconciliation,
+    replay/nonce protection, idempotency) is added. Never mark verified on
+    an unverified payload.
+    """
+    return False
+
+
 @app.post("/webhook/easypaisa")
 async def easypaisa_webhook(request: Request):
     """
     Endpoint to receive transaction events from EasyPaisa.
     Placeholder for transaction verification.
     """
-    # Placeholder: Verify the transaction (e.g., check signature, amount, etc.)
-    # For now, we assume the transaction is valid.
+    # Real verification seam. HONEST: no real EasyPaisa provider/signature is
+    # configured, so `verify_transaction` currently DEFAULT-DENIES (returns
+    # False); nothing is marked verified and no payout/ROS message is emitted
+    # until real provider verification (signature, amount, replay/nonce,
+    # webhook auth, idempotency) is implemented. NOT a real payment path.
     transaction_data = await request.json()
     
-    # Placeholder: If transaction is verified, publish a ROS 2 message
-    if True:  # Replace with actual verification
+    if verify_transaction(transaction_data):
         msg = String()
         msg.data = "TRANSACTION_VERIFIED: " + str(transaction_data.get('amount', '0')) + " PKR"
         publisher.publish(msg)
@@ -57,4 +71,4 @@ async def easypaisa_webhook(request: Request):
         return {"status": "failure", "message": "Transaction verification failed"}
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=os.environ.get("PAYMENT_GATEWAY_HOST", "127.0.0.1"), port=8000)  # default localhost; opt-in 0.0.0.0

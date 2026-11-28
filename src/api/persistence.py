@@ -48,6 +48,16 @@ CREATE TABLE IF NOT EXISTS ledger (
     timestamp TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS payouts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         TEXT NOT NULL,
+    idempotency_key TEXT UNIQUE NOT NULL,
+    amount          REAL NOT NULL,
+    tx_id           TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    timestamp       TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS observations (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id          TEXT NOT NULL,
@@ -99,6 +109,7 @@ def reset_db(path: Optional[str] = None) -> None:
     with _connect(path) as conn:
         conn.executescript(
             """
+            DROP TABLE IF EXISTS payouts;
             DROP TABLE IF EXISTS observations;
             DROP TABLE IF EXISTS ledger;
             DROP TABLE IF EXISTS users;
@@ -320,6 +331,47 @@ def list_ledger(user_id: Optional[str] = None, path: Optional[str] = None) -> li
                 "SELECT * FROM ledger WHERE user_id = ? ORDER BY id ASC", (user_id,)
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Payout idempotency
+# ---------------------------------------------------------------------------
+
+def get_payout(idempotency_key: str, path: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Return an existing payout by idempotency key, or None."""
+    init_db(path)
+    with _connect(path) as conn:
+        row = conn.execute(
+            "SELECT * FROM payouts WHERE idempotency_key = ?", (idempotency_key,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def record_payout(
+    *,
+    user_id: str,
+    idempotency_key: str,
+    amount: float,
+    tx_id: str,
+    status: str = "success",
+    timestamp: Optional[str] = None,
+    path: Optional[str] = None,
+) -> bool:
+    """Atomically record a payout. Returns False if key already used (no double-pay)."""
+    init_db(path)
+    with _connect(path) as conn:
+        try:
+            conn.execute(
+                """
+                INSERT INTO payouts
+                    (user_id, idempotency_key, amount, tx_id, status, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, idempotency_key, amount, tx_id, status, timestamp or _utcnow()),
+            )
+        except sqlite3.IntegrityError:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
