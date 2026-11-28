@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Depends, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional
 from datetime import datetime
 import uuid
@@ -15,14 +15,21 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 
 class RestorationSchema(BaseModel):
-    coordinates: tuple[float, float] = Field(..., description="(lat, [ADDRESS]) of planting site")
+    coordinates: list[float] = Field(..., description="[lat, lng] of planting site")
     species: str = Field(..., max_length=100)
     quantity: int = Field(..., gt=0, le=1000)
     photo_url: Optional[str] = None
     stewardship_grant: float = Field(..., gt=0, description="Incentive amount in local currency")
 
+    @model_validator(mode="before")
+    @classmethod
+    def map_bounty_to_stewardship_grant(cls, data):
+        if isinstance(data, dict) and "bounty" in data:
+            data["stewardship_grant"] = data.pop("bounty")
+        return data
+
 class WasteCollectionSchema(BaseModel):
-    gps_coordinates: tuple[float, float]
+    gps_coordinates: list[float] = Field(..., description="[lat, lng] of observation site")
     photo_url: str
     waste_type: str
     estimated_volume: float = Field(..., gt=0)
@@ -58,7 +65,7 @@ class GISService:
     _suitable_sites = {(25.0, 55.0), (25.1, 55.1)}
 
     @classmethod
-    async def is_site_ready(cls, coordinates: tuple[float, float]) -> bool:
+    async def is_site_ready(cls, coordinates: list[float]) -> bool:
         # Round to 1 decimal for mock
         rounded = (round(coordinates[0], 1), round(coordinates[1], 1))
         return rounded in cls._suitable_sites
@@ -145,7 +152,27 @@ async def submit_observation(data: WasteCollectionSchema, user: User = Depends(g
     3. Commit the transaction to the global ledger.
     """
     if not await MaterialIntegrityService.validate_observation(data):
-        raise HTTPException(status_code=400, detail="Observation integrity check failed")
+        raise HTTPException(status_code=400, detail="anti-gaming detected: observation integrity check failed")
+
+    # Example incentive calculation: fixed rate per volume
+    incentive = data.estimated_volume * 0.5
+    payment = await PayoutGateway.process_payout(user.id, amount=incentive)
+    await GlobalLedger.commit(user.id, "material_observation", payment.tx_id)
+
+    return payment
+
+@app.post("/api/v1/submit_waste_collection", response_model=PayoutResult)
+async def submit_waste_collection(data: WasteCollectionSchema, user: User = Depends(get_current_user)):
+    """
+    Submit a waste collection observation record.
+
+    Steps:
+    1. Run integrity checks on the submission.
+    2. Process the stewardship incentive payout.
+    3. Commit the transaction to the global ledger.
+    """
+    if not await MaterialIntegrityService.validate_observation(data):
+        raise HTTPException(status_code=400, detail="anti-gaming detected: observation integrity check failed")
 
     # Example incentive calculation: fixed rate per volume
     incentive = data.estimated_volume * 0.5
