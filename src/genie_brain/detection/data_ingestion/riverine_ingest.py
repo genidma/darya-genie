@@ -1,4 +1,4 @@
-"""
+﻿"""
 Data ingestion pipeline for the AerialWaste dataset, filtered for riverine contexts.
 Proposes a rasterio-based pipeline to prepare satellite imagery for waste detection training.
 
@@ -9,18 +9,8 @@ https://zenodo.org/records/12162383
 
 import os
 import json
-import requests
 from pathlib import Path
 from typing import Optional
-
-import rasterio
-from rasterio.windows import Window
-from rasterio.transform import from_bounds
-import geopandas as gpd
-from shapely.geometry import box
-
-from src.genie_brain.detection.utils import generate_yolo_label
-
 
 # Real AerialWaste dataset (Torres & Fraternali 2023), CC BY-NC-ND 4.0 +
 # Google Earth terms. NOTE: Zenodo record 12162383 is the PAPER (one PDF);
@@ -54,6 +44,24 @@ WV3_ORDER = "worldview3"
 GE_ORDER = "google_earth"
 
 
+def _lazy_import_rasterio():
+    import rasterio
+    from rasterio.windows import Window
+    from rasterio.transform import from_bounds
+    return rasterio, Window, from_bounds
+
+
+def _lazy_import_geopandas():
+    import geopandas as gpd
+    from shapely.geometry import box
+    return gpd, box
+
+
+def _lazy_import_requests():
+    import requests
+    return requests
+
+
 class RiverineAerialWasteIngestor:
     """
     Ingest and filter the AerialWaste dataset for riverine waste detection.
@@ -70,7 +78,7 @@ class RiverineAerialWasteIngestor:
         self.output_dir = Path(output_dir)
         self.tile_size = tile_size
         self.overlap = overlap
-        self.riverine_masks: Optional[gpd.GeoDataFrame] = None
+        self.riverine_masks = None
 
         (self.output_dir / "images" / "train").mkdir(parents=True, exist_ok=True)
         (self.output_dir / "images" / "val").mkdir(parents=True, exist_ok=True)
@@ -84,11 +92,13 @@ class RiverineAerialWasteIngestor:
             with open(local_path, "r") as f:
                 return json.load(f)
 
+        requests = _lazy_import_requests()
         resp = requests.get(AERIALWASTE_META_URL, timeout=30)
         resp.raise_for_status()
         return resp.json()
 
-    def load_riverine_boundaries(self, geojson_path: str) -> gpd.GeoDataFrame:
+    def load_riverine_boundaries(self, geojson_path: str):
+        gpd, _ = _lazy_import_geopandas()
         self.riverine_masks = gpd.read_file(geojson_path)
         if self.riverine_masks.crs is None:
             self.riverine_masks = self.riverine_masks.set_crs("EPSG:4326")
@@ -99,28 +109,69 @@ class RiverineAerialWasteIngestor:
     ) -> bool:
         if self.riverine_masks is None:
             return True
-        point = gpd.points_from_xy([lon], [lat], crs="EPSG:4326").iloc[0]
+        gpd, _ = _lazy_import_geopandas()
+        point = gpd.GeoSeries.from_xy([lon], [lat], crs="EPSG:4326").iloc[0]
         buffered = point.buffer(buffer_meters / 111000.0)
-        return any(self.riverine_masks.contains(buffered) | self.riverine_masks.intersects(buffered))
+        return bool(
+            self.riverine_masks.contains(buffered).any()
+            or self.riverine_masks.intersects(buffered).any()
+        )
 
-    def load_geotiff(self, image_path: str) -> rasterio.DatasetReader:
+    def load_geotiff(self, image_path: str):
+        rasterio, _, _ = _lazy_import_rasterio()
         return rasterio.open(image_path)
+
+    @staticmethod
+    def normalize_entry(entry: dict, root_dir: Optional[str] = None) -> Optional[dict]:
+        """Normalize AerialWaste/legacy metadata entries to the pipeline schema.
+
+        Supports both legacy (`data`/`image_path`) and real AerialWaste
+        (`images`/`file_name`) shapes. Returns None when no usable image ref.
+        """
+        if not isinstance(entry, dict):
+            return None
+        normalized = dict(entry)
+        img_path = normalized.get("image_path") or normalized.get("file_name") or ""
+        if not img_path:
+            return None
+        if root_dir and not os.path.isabs(img_path):
+            candidate = os.path.join(root_dir, img_path)
+            if os.path.exists(candidate):
+                img_path = candidate
+        normalized["image_path"] = img_path
+        # Map real AerialWaste category hints into metadata fields when present.
+        meta = dict(normalized.get("metadata") or {})
+        categories = normalized.get("categories") or normalized.get("category")
+        if categories and not meta.get("type_of_visible_objects"):
+            if isinstance(categories, list):
+                meta["type_of_visible_objects"] = ",".join(str(c) for c in categories)
+            else:
+                meta["type_of_visible_objects"] = str(categories)
+        if "is_candidate_location" in normalized and "is_candidate_location" not in meta:
+            meta["is_candidate_location"] = normalized["is_candidate_location"]
+        normalized["metadata"] = meta
+        return normalized
 
     def compute_riverine_score(
         self, image_path: str, metadata: dict
     ) -> float:
-        with self.load_geotiff(image_path) as src:
-            if src.crs is None:
-                return 0.0
-            bounds = src.bounds
-            center_lat = (bounds.top + bounds.bottom) / 2.0
-            center_lon = (bounds.left + bounds.right) / 2.0
-
-        in_riverine = self.is_riverine_location(center_lat, center_lon)
+        in_riverine = False
+        try:
+            rasterio, _, _ = _lazy_import_rasterio()
+            with rasterio.open(image_path) as src:
+                if src.crs is None:
+                    return 0.0
+                bounds = src.bounds
+                center_lat = (bounds.top + bounds.bottom) / 2.0
+                center_lon = (bounds.left + bounds.right) / 2.0
+            in_riverine = self.is_riverine_location(center_lat, center_lon)
+        except Exception:
+            # If image can't be opened (missing/non-geotiff), fall back to metadata-only scoring.
+            in_riverine = self.riverine_masks is None
 
         meta = metadata.get("metadata", {})
-        waste_types = meta.get("type_of_visible_objects", "")
-        area_type = meta.get("area_type", "unknown")
+        waste_types = str(meta.get("type_of_visible_objects", ""))
+        area_type = str(meta.get("area_type", "unknown"))
 
         score = 0.0
         if in_riverine:
@@ -143,25 +194,21 @@ class RiverineAerialWasteIngestor:
         if entries is None:
             entries = metadata.get("images", [])
         for entry in entries:
-            entry = dict(entry)
-            # `image_path` (repo) vs `file_name` (real AerialWaste); images must
-            # exist on disk (checked raw + under root_dir); NOT auto-downloaded.
-            img_path = entry.get("image_path") or entry.get("file_name") or ""
-            if not img_path:
+            normalized = self.normalize_entry(entry, root_dir=str(self.root_dir))
+            if normalized is None:
                 continue
-            resolved = img_path if os.path.exists(img_path) else os.path.join(str(self.root_dir), img_path)
-            if not os.path.exists(resolved):
+            img_path = normalized.get("image_path", "")
+            # Images must exist on disk (checked raw + under root_dir); NOT auto-downloaded.
+            if not os.path.exists(img_path):
                 continue
-            img_path = resolved
-            entry["image_path"] = img_path
-            score = self.compute_riverine_score(img_path, entry)
+            score = self.compute_riverine_score(img_path, normalized)
             if score >= min_score:
-                candidates.append({**entry, "riverine_score": score})
+                candidates.append({**normalized, "riverine_score": score})
 
         candidates.sort(key=lambda x: x.get("riverine_score", 0.0), reverse=True)
 
         if source_preference:
-            source_key = f"source"
+            source_key = "source"
             candidates.sort(
                 key=lambda x: (
                     0 if x.get(source_key) == source_preference else 1,
@@ -173,19 +220,22 @@ class RiverineAerialWasteIngestor:
     def tile_and_convert_annotations(
         self, image_path: str, annotations: dict, split: str
     ) -> list[dict]:
-        with self.load_geotiff(image_path) as src:
+        rasterio, Window, _ = _lazy_import_rasterio()
+        from src.genie_brain.detection.utils import generate_yolo_label
+
+        with rasterio.open(image_path) as src:
             width = src.width
             height = src.height
             tiles = []
             for i in range(0, height, self.tile_size):
                 for j in range(0, width, self.tile_size):
-                    window = Window(j, i, self.tile_size, self.tile_size)
-                    if window.width > width or window.height > height:
+                    window = Window(j, i, min(self.tile_size, width - j), min(self.tile_size, height - i))
+                    if window.width <= 0 or window.height <= 0:
                         continue
                     tile_name = os.path.basename(image_path).replace(".tif", f"_tile_{i}_{j}.tif")
                     tile_path = self.output_dir / "images" / split / tile_name
                     profile = src.profile.copy()
-                    profile.update({"height": self.tile_size, "width": self.tile_size, "transform": src.window_transform(window)})
+                    profile.update({"height": window.height, "width": window.width, "transform": src.window_transform(window)})
                     with rasterio.open(tile_path, "w", **profile) as dst:
                         dst.write(src.read(window=window))
                     # Emit YOLO label IF annotations are present. Honest: real
