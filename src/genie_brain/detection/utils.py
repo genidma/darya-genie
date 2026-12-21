@@ -1,10 +1,12 @@
-import os
+﻿import os
 from pathlib import Path
 from typing import Optional
 
-import numpy as np
-import rasterio
-from rasterio.crs import CRS
+
+def _lazy_import_np_rasterio():
+    import numpy as np
+    import rasterio
+    return np, rasterio
 
 
 def ensure_directory(path: str) -> Path:
@@ -14,6 +16,7 @@ def ensure_directory(path: str) -> Path:
 
 
 def validate_geotiff(image_path: str) -> dict:
+    _, rasterio = _lazy_import_np_rasterio()
     with rasterio.open(image_path) as src:
         info = {
             "path": image_path,
@@ -58,8 +61,7 @@ def generate_yolo_label(
 
     Converts CRS-space polygons to TILE-RELATIVE PIXELS via the tile's
     geotransform (`~src.transform`), normalizes by tile width/height, and
-    clips to [0,1]. Previously it normalized against absolute `tile_bounds`,
-    which mislabels tiles away from origin. Returns None if nothing valid.
+    clips to [0,1]. Returns None if nothing valid.
 
     Honest note: requires polygon annotations in the tile's CRS; real
     AerialWaste `training.json` does NOT carry `annotations`, so no labels
@@ -67,6 +69,7 @@ def generate_yolo_label(
     """
     if not annotations:
         return None
+    _, rasterio = _lazy_import_np_rasterio()
     label_lines = []
     with rasterio.open(tile_path) as src:
         tile_w = src.width
@@ -76,7 +79,7 @@ def generate_yolo_label(
             geom = ann.get("geometry", {})
             if geom.get("type") != "Polygon":
                 continue
-            coords = geom["coordinates"][0]
+            coords = geom.get("coordinates", [[]])[0]
             if len(coords) < 4:
                 continue
             pxs, pys = [], []
@@ -107,6 +110,7 @@ def generate_yolo_label(
 
 
 def compute_raster_stats(image_path: str) -> dict:
+    np, rasterio = _lazy_import_np_rasterio()
     with rasterio.open(image_path) as src:
         arr = src.read()
         stats = {
