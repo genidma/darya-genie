@@ -200,3 +200,8 @@ Co-authored-by: opencode zen <ling-3.0-flash-free>
 
 - **@genidma** — originator, maintainer, **co-collaborator**.
 - **AI co-collaborator** — AI-assisted engineering + honest verification.
+
+## CI workflow (issue #24)
+
+- Added GitHub Actions CI (`.github/workflows/ci.yml`) to run `pytest`, `bandit -r src/api/`, and `pip-audit -r src/api/requirements.txt` on pushes/PRs to `main` and `main-dev` (PR #25).
+- Test collection hardened for lightweight environments by skipping rasterio-dependent synthetic detection tests when `rasterio` is not installed.
