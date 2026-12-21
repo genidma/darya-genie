@@ -20,11 +20,11 @@ def tile_image(
     overlap: float = 0.0,
     min_dimension: Optional[int] = None,
 ) -> dict[str, int]:
-    rasterio, Window = _lazy_import_rasterio()
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Input image not found: {input_path}")
     if tile_size <= 0:
         raise ValueError(f"tile_size must be positive, got {tile_size}")
+    rasterio, Window = _lazy_import_rasterio()
     os.makedirs(output_dir, exist_ok=True)
     stats = {"tiles_written": 0, "rows": 0, "cols": 0}
     with rasterio.open(input_path) as src:
