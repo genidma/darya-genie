@@ -1,9 +1,16 @@
-import os
+﻿import os
 from typing import Optional
-import rasterio
-from rasterio.windows import Window
-import numpy as np
-from shapely.geometry import Polygon, box
+
+
+def _lazy_import_rasterio():
+    import rasterio
+    from rasterio.windows import Window
+    return rasterio, Window
+
+
+def _lazy_import_geom():
+    from shapely.geometry import Polygon, box
+    return Polygon, box
 
 
 def tile_image(
@@ -13,6 +20,7 @@ def tile_image(
     overlap: float = 0.0,
     min_dimension: Optional[int] = None,
 ) -> dict[str, int]:
+    rasterio, Window = _lazy_import_rasterio()
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Input image not found: {input_path}")
     if tile_size <= 0:
@@ -57,6 +65,8 @@ def tile_with_labels(
     overlap: float = 0.0,
 ) -> dict[str, int]:
     """Tile imagery and optionally extract label annotations per tile."""
+    rasterio, _ = _lazy_import_rasterio()
+    Polygon, box = _lazy_import_geom()
     stats = tile_image(input_path, output_dir, tile_size=tile_size, overlap=overlap)
     if label_geojson is None:
         return stats

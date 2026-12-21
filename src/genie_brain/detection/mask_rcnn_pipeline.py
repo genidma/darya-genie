@@ -41,6 +41,7 @@ class MaskRCNNPipeline:
 
     def build_model(self):
         try:
+            import torch
             from torchvision.models.detection import maskrcnn_resnet50_fpn_v2
             from torchvision.models.detection.mask_rcnn import MaskRCNN_ResNet50_FPN_V2_Weights
 
@@ -49,9 +50,13 @@ class MaskRCNNPipeline:
             in_features = self.model.roi_heads.box_predictor.cls_score.in_features
             self.model.roi_heads.box_predictor = torch.nn.Linear(in_features, self.config.num_classes + 1)
             in_features_mask = self.model.roi_heads.mask_predictor.conv5_mask.in_channels
-            self.model.roi_heads.mask_predictor = torch.nn.Conv2d(in_features_mask, self.config.num_classes + 1, kernel_size=1)
-        except ImportError:
-            raise ImportError("torchvision with Mask R-CNN support is required. Install: pip install torch torchvision")
+            self.model.roi_heads.mask_predictor = torch.nn.Conv2d(
+                in_features_mask, self.config.num_classes + 1, kernel_size=1
+            )
+        except ImportError as e:
+            raise ImportError(
+                "torch/torchvision with Mask R-CNN support is required. Install: pip install torch torchvision"
+            ) from e
         return self.model
 
     def train(self, train_loader, val_loader, num_epochs: int = 30):
