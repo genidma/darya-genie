@@ -1,8 +1,10 @@
 """Synthetic, no-network tests for the satellite detection pipeline."""
 import json
 
+import pytest
 import numpy as np
-import rasterio
+
+rasterio = pytest.importorskip("rasterio")
 from rasterio.transform import from_origin
 
 from src.genie_brain.detection.tile_satellite_image import tile_image, tile_with_labels
